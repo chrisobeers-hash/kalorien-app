@@ -99,9 +99,9 @@ ${g ? `<section class=hero><small style="opacity:.8">Dein Tagesziel</small><div 
 <label>Aktivität</label><select id=act>${opt(ACT, p.act)}</select>
 <label>Ziel</label><select id=goal>${opt(Object.entries(GOAL).map(([k, v]) => [k, v[0]]), p.goal)}</select>
 <button class=btn data-act=saveprof>Speichern und Ziel berechnen</button><div id=perr class=err></div></section>
-<section class=card><h3>Foto-Erkennung (Claude)</h3>
-<input id=key type=password autocomplete=off placeholder="API-Schlüssel sk-ant-…" value="${esc(S.key)}">
-<small class=note>Bleibt nur auf diesem Handy und geht nur an api.anthropic.com.</small>
+<section class=card><h3>Foto-Erkennung (Claude oder OpenAI)</h3>
+<input id=key type=password autocomplete=off placeholder="API-Schlüssel (sk-ant-… oder sk-…)" value="${esc(S.key)}">
+<small class=note>Bleibt nur auf diesem Handy und geht nur an den Anbieter (Anthropic oder OpenAI).</small>
 <button class=btn data-act=savekey>Schlüssel speichern</button></section>
 <section class=card><h3>Backup</h3><button class=btn data-act=export>Daten exportieren</button>
 <label class="btn ghost">Daten importieren<input id=imp type=file accept=".json" hidden></label></section>`;
@@ -122,13 +122,20 @@ const PROMPT = 'Analysiere das Foto dieser Mahlzeit. Antworte NUR mit einem JSON
 
 async function analyze(file) {
   const data = await shrink(file);
-  const r = await fetch('https://api.anthropic.com/v1/messages', {
+  // Schlüssel-Präfix entscheidet den Anbieter: sk-ant-… = Claude, sonst OpenAI.
+  const claude = S.key.startsWith('sk-ant-');
+  const r = await fetch(claude ? 'https://api.anthropic.com/v1/messages' : 'https://api.openai.com/v1/chat/completions', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-api-key': S.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-    body: JSON.stringify({ model: 'claude-sonnet-5-5', max_tokens: 1500, messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }, { type: 'text', text: PROMPT }] }] })
+    headers: claude
+      ? { 'content-type': 'application/json', 'x-api-key': S.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }
+      : { 'content-type': 'application/json', authorization: 'Bearer ' + S.key },
+    body: JSON.stringify(claude
+      ? { model: 'claude-sonnet-5-5', max_tokens: 1500, messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }, { type: 'text', text: PROMPT }] }] }
+      : { model: 'gpt-6.1-terra', reasoning_effort: 'low', max_completion_tokens: 4000, messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + data } }, { type: 'text', text: PROMPT }] }] })
   });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error?.message || 'HTTP ' + r.status);
-  const txt = (await r.json()).content.map(c => c.text || '').join('');
+  const j = await r.json();
+  const txt = claude ? j.content.map(c => c.text || '').join('') : j.choices[0].message.content || '';
   const m = txt.match(/\[[\s\S]*\]/);
   if (!m) throw new Error('Antwort nicht lesbar');
   return JSON.parse(m[0]).filter(i => i.g > 0).map(i => ({ name: String(i.name), g: +i.g, k: i.kcal / i.g * 100, p: i.p / i.g * 100, c: i.c / i.g * 100, f: i.f / i.g * 100 }));
