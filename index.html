@@ -80,6 +80,12 @@ details{margin-top:12px}summary{color:var(--g);font-weight:600;cursor:pointer;pa
 .msg{margin:12px 2px;font-size:14px;color:var(--m);text-align:center}.msg:empty{margin:0}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--g);border-right-color:transparent;border-radius:50%;vertical-align:-2px;animation:s .7s linear infinite}
 @keyframes s{to{transform:rotate(1turn)}}
+/* Gewicht und Bearbeiten */
+.row[data-act^="edit"],.card[data-act]{cursor:pointer}
+.wbig{font-size:34px;font-weight:800;letter-spacing:-1px}.wbig small{display:inline;font-size:15px;font-weight:500}
+.wc{display:block;width:100%;height:auto;margin-top:10px;touch-action:pan-y}
+.wc text{font-size:12px;fill:var(--m)}.wc .v{fill:var(--t);font-weight:700}
+.tip{min-height:20px;text-align:center;font-size:14px;color:var(--m)}
 /* Navigation */
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;align-items:flex-end;justify-content:space-around;background:var(--c);border-radius:26px 26px 0 0;box-shadow:0 -4px 22px #0a2a1a1a;padding:8px 24px calc(8px + env(safe-area-inset-bottom));max-width:560px;margin:0 auto}
 nav button{flex:1;background:none;border:0;color:var(--m);font:inherit;font-size:12px;display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 0;cursor:pointer}
@@ -90,12 +96,31 @@ nav .fab.on{background:var(--g2)}
 </style>
 </head>
 <body>
-<main id="view"></main>
+<main id="view"><p class="empty">Kalorien-App wird geladen …</p></main>
+<script>
+// Läuft vor allem anderen: Klappt der Start nicht, erscheint statt einer leeren Seite ein Hinweis mit Datensicherung.
+function startFehler(grund) {
+  if (window.appBereit) return;
+  var v = document.getElementById('view'), roh = null;
+  try { roh = localStorage.getItem('kalorien-v1'); } catch (e) {}
+  v.innerHTML = '<h1>Start hat nicht geklappt</h1><section class="card"><p>Deine Einträge wurden nicht verändert. Bitte lösche keine Browserdaten.</p><p class="err" id="grund"></p>' +
+    '<button class="btn" id="neu">Noch einmal versuchen</button>' + (roh ? '<button class="btn ghost" id="sichern">Daten sichern</button>' : '') + '</section>';
+  document.getElementById('grund').textContent = grund;
+  document.getElementById('neu').onclick = function () { location.reload(); };
+  if (roh) document.getElementById('sichern').onclick = function () {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([roh], { type: 'application/json' }));
+    a.download = 'kalorien-sicherung.json'; a.click();
+  };
+}
+window.addEventListener('error', function (e) { if (e.message) startFehler(e.message); });
+</script>
 <nav>
 <button data-act="tab:today"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>Heute</button>
 <button class="fab" data-act="tab:add" aria-label="Essen hinzufügen"><svg viewBox="0 0 24 24" style="stroke-width:2.4"><path d="M12 5v14M5 12h14"/></svg></button>
 <button data-act="tab:prof"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>Profil</button>
 </nav>
-<script src="app.js"></script>
+<script src="foods.js?v=2" onerror="startFehler('Datei foods.js konnte nicht geladen werden. Internetverbindung prüfen.')"></script>
+<script src="app.js?v=2" onerror="startFehler('Datei app.js konnte nicht geladen werden. Internetverbindung prüfen.')"></script>
 </body>
 </html>
