@@ -42,8 +42,27 @@ function goals(p) {
   const bmr = 10 * p.weight + 6.25 * p.height - 5 * p.age + (p.sex === 'm' ? 5 : -161);
   const kcal = Math.max(1200, Math.round(bmr * p.act + GOAL[p.goal][1]));
   const pr = Math.round(p.weight * (p.goal === 'keep' ? 1.6 : 1.8));
-  const f = Math.round(kcal * 0.25 / 9);
-  return { kcal, p: pr, f, c: Math.max(0, Math.round((kcal - pr * 4 - f * 9) / 4)) };
+  return split(kcal, pr);
+}
+// Tagesziele aus dem Ernährungsplan, gleiche Rechnung wie im Dashboard "Ziele 2027". Es gibt keinen automatischen Abgleich.
+// Neue Werte: im Profil eintragen oder hier ändern und dabei "stand" erhöhen (dann gilt dieser Stand statt des eingetragenen).
+const PLAN = {
+  stand: 1, ab: '2026-12-29', kcal: 2650, p: 150,
+  plus: [-250, -50, -50, -50, -50, -250, 700], // So bis Sa, Abweichung vom Schnitt
+  kurzePlus: 250, kurzeSamstage: ['2027-01-30', '2027-02-27', '2027-03-27', '2027-05-01', '2027-05-29', '2027-06-26', '2027-07-24'],
+  haltenAb: '2027-08-09', haltenKcal: 2900 // die letzten zwei Wochen vor dem Wettkampf ohne Defizit
+};
+const plan = () => {
+  const own = S.plan || {}, neu = own.stand === PLAN.stand;
+  return { an: own.an !== false, kcal: neu && num(own.kcal) || PLAN.kcal, p: neu && num(own.p) || PLAN.p };
+};
+const split = (kcal, p) => { const f = Math.round(kcal * 0.25 / 9); return { kcal, p, f, c: Math.max(0, Math.round((kcal - p * 4 - f * 9) / 4)) }; };
+// Ziel für einen Tag: nach Plan (Training schon eingerechnet) oder aus den Körperdaten.
+function target(id) {
+  const p = plan();
+  if (!p.an || id < PLAN.ab) return { ...goals(S.profile), plan: false };
+  const kurz = PLAN.kurzeSamstage.includes(id), basis = id >= PLAN.haltenAb ? PLAN.haltenKcal : p.kcal;
+  return { ...split(basis + (kurz ? PLAN.kurzePlus : PLAN.plus[asDate(id).getDay()]), p.p), plan: true };
 }
 const totals = items => items.reduce((a, i) => {
   const x = i.g / 100;
@@ -66,14 +85,14 @@ const ring = (v, m, sz, sw, col) => {
 };
 
 function vToday() {
-  const d = S.days[date] || { entries: [], burned: 0 }, g = goals(S.profile), t = totals(d.entries);
-  const budget = g.kcal + (+d.burned || 0), left = Math.round(budget - t.k), over = left < 0;
+  const d = S.days[date] || { entries: [], burned: 0 }, g = target(date), t = totals(d.entries);
+  const budget = g.kcal + (g.plan ? 0 : +d.burned || 0), left = Math.round(budget - t.k), over = left < 0;
   const strip = [-3, -2, -1, 0, 1, 2, 3].map(o => {
     const x = asDate(date); x.setDate(x.getDate() + o);
     const id = iso(x);
     return `<button class="chip ${o === 0 ? 'sel' : ''} ${id === today ? 'now' : ''}" data-act="day:${id}"><small>${x.toLocaleDateString('de-DE', { weekday: 'short' }).slice(0, 2)}</small><b>${x.getDate()}</b></button>`;
   }).join('');
-  const macro = (l, v, m, col) => `<div class=mac><div class=mr style="color:${col}">${ring(v, m, 64, 7, col)}<span>${Math.round(v)}</span></div><b>${l}</b><small>von ${m} g</small></div>`;
+  const macro = (l, v, m, col, min) => `<div class=mac><div class=mr style="color:${col}">${ring(v, m, 64, 7, col)}<span>${Math.round(v)}</span></div><b>${l}</b><small>${min ? 'mind.' : 'von'} ${m} g</small></div>`;
   const meals = MEALS.map((n, mi) => {
     const es = d.entries.filter(e => e.meal === mi);
     return `<section class=card><div class=mh><span class=ic>${MICON[mi]}</span><div><b>${n}</b><small>${es.length ? Math.round(totals(es).k) + ' kcal' : 'Noch leer'}</small></div><button class=plus data-act="addmeal:${mi}" aria-label="${n} hinzufügen">+</button></div>` +
@@ -82,8 +101,8 @@ function vToday() {
   return `<div class=strip>${strip}</div>
 <section class=hero><div class=hr style="color:#fff">${ring(t.k, budget, 176, 14, over ? '#ffb4a8' : '#fff')}<div class=hc><b>${Math.abs(left)}</b><small>kcal ${over ? 'drüber' : 'übrig'}</small></div></div>
 <div class=hs><div><b>${Math.round(t.k)}</b><small>Gegessen</small></div><div><b>${g.kcal}</b><small>Ziel</small></div>
-<div><input id=burned type=number min=0 max=5000 inputmode=numeric value="${d.burned || ''}" placeholder="0" aria-label="Aktivität in kcal"><small>Aktivität</small></div></div></section>
-<section class="card macros">${macro('Eiweiß', t.p, g.p, '#4f8cff')}${macro('Kohlenhydrate', t.c, g.c, '#ffb020')}${macro('Fett', t.f, g.f, '#ff6b8a')}</section>
+<div>${g.plan ? `<b>${plan().kcal}</b><small>Ø laut Plan</small>` : `<input id=burned type=number min=0 max=5000 inputmode=numeric value="${d.burned || ''}" placeholder="0" aria-label="Aktivität in kcal"><small>Aktivität</small>`}</div></div></section>
+<section class="card macros">${macro('Eiweiß', t.p, g.p, '#4f8cff', g.plan)}${macro('Kohlenhydrate', t.c, g.c, '#ffb020')}${macro('Fett', t.f, g.f, '#ff6b8a')}</section>
 ${meals}
 ${wCard()}`;
 }
@@ -99,7 +118,7 @@ function vWeight() {
 <section class=card><h3>Eintragen</h3><div class=g2><div><label>Datum</label><input id=wd type=date max="${today}" value="${today}"></div>
 <div><label>Gewicht (kg)</label><input id=wk type=number step=0.1 min=30 max=300 inputmode=decimal placeholder="${esc(S.profile.weight)}"></div></div>
 <button class=btn data-act=saveweight>Gewicht speichern</button><div id=werr class=err></div>
-<small class=note>Der neueste Wert gilt auch für dein Tagesziel.</small></section>
+<small class=note>${plan().an ? 'Dein Kalorienziel kommt aus dem Ernährungsplan und ändert sich dadurch nicht.' : 'Der neueste Wert gilt auch für dein Tagesziel.'}</small></section>
 ${l ? `<section class=card><h3>Verlauf</h3><div class=wbig>${fmtKg(l.kg)}<small> kg</small></div>
 <small>${w.length > 1 ? (diff > 0 ? '+' : diff < 0 ? '−' : '±') + fmtKg(Math.abs(diff)) + ' kg seit ' + asDate(w[0].d).toLocaleDateString('de-DE') : 'Ab dem zweiten Eintrag erscheint hier die Kurve.'}</small>
 ${w.length > 1 ? wChart(w) + '<div class=tip id=tip>Kurve antippen für einzelne Werte</div>' : ''}
@@ -170,9 +189,13 @@ function drawDraft() {
 function vProf() {
   const p = S.profile || { sex: 'm', age: '', height: '', weight: '', act: 1.375, goal: 'lose' };
   const opt = (arr, v) => arr.map(([val, l]) => `<option value="${val}" ${val == v ? 'selected' : ''}>${l}</option>`).join('');
-  const g = S.profile ? goals(S.profile) : null;
-  return `<h1>${S.profile ? 'Profil' : 'Willkommen 👋'}</h1>${S.profile ? '' : '<p class=lead>Zwei Minuten Einrichtung, dann berechne ich dein persönliches Tagesziel.</p>'}
-${g ? `<section class=hero><small style="opacity:.8">Dein Tagesziel</small><div class=goal>${g.kcal}<small> kcal</small></div><div class=hs><div><b>${g.p} g</b><small>Eiweiß</small></div><div><b>${g.c} g</b><small>Kohlenh.</small></div><div><b>${g.f} g</b><small>Fett</small></div></div></section>` : ''}
+  const g = S.profile ? target(today) : null, pl = plan();
+  return `<h1>${S.profile ? 'Profil' : 'Willkommen 👋'}</h1>${S.profile ? '' : '<p class=lead>Trag unten deine Daten ein, dann geht es los.</p>'}
+${g ? `<section class=hero><small style="opacity:.8">Dein Ziel heute</small><div class=goal>${g.kcal}<small> kcal</small></div><div class=hs><div><b>${g.p} g</b><small>Eiweiß</small></div><div><b>${g.c} g</b><small>Kohlenh.</small></div><div><b>${g.f} g</b><small>Fett</small></div></div></section>` : ''}
+<section class=card><h3>Kalorienziel</h3><label>Woher kommt das Ziel?</label><select id=pan>${opt([['1', 'Ernährungsplan, wie im Dashboard'], ['0', 'Berechnet aus deinen Daten']], pl.an ? '1' : '0')}</select>
+<div class=g2><div><label>Schnitt pro Tag (kcal)</label><input id=pk type=number inputmode=numeric value="${pl.kcal}"></div><div><label>Eiweiß mind. (g)</label><input id=pp type=number inputmode=numeric value="${pl.p}"></div></div>
+<small class=note>Mo–Do 50 kcal unter dem Schnitt, Fr und So 250 darunter, Sa 700 darüber. In leichten Wochen Sa nur 250 darüber. Training ist eingerechnet. Änderst du den Schnitt, ändere ihn auch im Dashboard unter Etappen, Zielwerte ändern.</small>
+<button class=btn data-act=saveplan ${S.profile ? '' : 'hidden'}>Kalorienziel speichern</button><div id=plerr class=err></div></section>
 <section class=card><h3>Deine Daten</h3><div class=g2>
 <div><label>Geschlecht</label><select id=sex>${opt([['m', 'Männlich'], ['w', 'Weiblich']], p.sex)}</select></div>
 <div><label>Alter</label><input id=age type=number inputmode=numeric value="${p.age}"></div>
@@ -180,7 +203,7 @@ ${g ? `<section class=hero><small style="opacity:.8">Dein Tagesziel</small><div 
 <div><label>Gewicht (kg)</label><input id=weight type=number step=0.1 inputmode=decimal value="${p.weight}"></div></div>
 <label>Aktivität</label><select id=act>${opt(ACT, p.act)}</select>
 <label>Ziel</label><select id=goal>${opt(Object.entries(GOAL).map(([k, v]) => [k, v[0]]), p.goal)}</select>
-<button class=btn data-act=saveprof>Speichern und Ziel berechnen</button><div id=perr class=err></div></section>
+<button class=btn data-act=saveprof>Daten speichern</button><div id=perr class=err></div></section>
 <section class=card><h3>Foto-Erkennung (Claude oder OpenAI)</h3>
 <input id=key type=password autocomplete=off placeholder="API-Schlüssel (sk-ant-… oder sk-…)" value="${esc(S.key)}">
 <small class=note>Bleibt nur auf diesem Handy und geht nur an den Anbieter (Anthropic oder OpenAI).</small>
@@ -328,6 +351,12 @@ const acts = {
     draft = []; save(); tab = 'today'; render();
   },
   saveprof: profile,
+  saveplan: () => {
+    const kcal = +$('#pk').value, p = +$('#pp').value;
+    if (!(kcal >= 2200 && kcal <= 6000 && p >= 50 && p <= 300)) return $('#plerr').textContent = 'Bitte 2200 bis 6000 kcal und 50 bis 300 g Eiweiß eingeben.';
+    S.plan = { stand: PLAN.stand, an: $('#pan').value === '1', kcal: Math.round(kcal), p: Math.round(p) };
+    save(); tab = 'today'; render();
+  },
   savekey: () => { S.key = $('#key').value.trim(); save(); alert('Gespeichert.'); },
   export: () => {
     const a = document.createElement('a');
