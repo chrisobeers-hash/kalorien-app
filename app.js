@@ -5,12 +5,37 @@ const MEALS = ['Frühstück', 'Mittagessen', 'Abendessen', 'Snacks'];
 const ACT = [[1.2, 'Kaum Bewegung (Bürojob)'], [1.375, 'Leicht aktiv (1–3× Sport/Woche)'], [1.55, 'Mäßig aktiv (3–5× Sport/Woche)'], [1.725, 'Sehr aktiv (6–7× Sport/Woche)']];
 const GOAL = { lose: ['Abnehmen', -500], keep: ['Gewicht halten', 0], gain: ['Zunehmen', 300] };
 
-let S = JSON.parse(localStorage.getItem(K) || 'null') || { profile: null, key: '', days: {}, favs: [] };
-const save = () => localStorage.setItem(K, JSON.stringify(S));
+const num = v => Number.isFinite(+v) ? +v : 0;
+// Ergänzt fehlende Felder und repariert unbrauchbare Werte, ohne Unbekanntes wegzuwerfen.
+function clean(o) {
+  const s = o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+  const item = i => ({ ...i, name: String(i.name || 'Ohne Name'), g: num(i.g), k: num(i.k), p: num(i.p), c: num(i.c), f: num(i.f) });
+  const items = l => (Array.isArray(l) ? l : []).filter(i => i && typeof i === 'object').map(item);
+  s.key = typeof s.key === 'string' ? s.key : '';
+  s.favs = items(s.favs);
+  s.days = s.days && typeof s.days === 'object' && !Array.isArray(s.days) ? s.days : {};
+  for (const k of Object.keys(s.days)) s.days[k] = { ...s.days[k], entries: items(s.days[k]?.entries), burned: num(s.days[k]?.burned) };
+  s.weights = (Array.isArray(s.weights) ? s.weights : []).filter(w => w && /^\d{4}-\d\d-\d\d$/.test(w.d) && num(w.kg) > 0).sort((a, b) => a.d < b.d ? -1 : 1);
+  const p = s.profile;
+  s.profile = p && num(p.age) && num(p.height) && num(p.weight) ? { ...p, act: num(p.act) || 1.375, goal: GOAL[p.goal] ? p.goal : 'lose' } : null;
+  return s;
+}
+// Unlesbare Daten werfen hier absichtlich einen Fehler: index.html bietet dann die Sicherung an, statt sie zu überschreiben.
+let S;
+try { S = clean(JSON.parse(localStorage.getItem(K) || 'null')); }
+catch (e) { throw new Error('Gespeicherte Daten sind nicht lesbar (' + e.message + ')'); }
+const save = () => {
+  try { localStorage.setItem(K, JSON.stringify(S)); }
+  catch { alert('Speichern hat nicht geklappt. Bitte im Profil die Daten exportieren.'); }
+};
 const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
-let date = iso(new Date()), tab = S.profile ? 'today' : 'prof';
-let draft = [], resList = [], meal = new Date().getHours() < 11 ? 0 : new Date().getHours() < 15 ? 1 : new Date().getHours() < 17 ? 3 : 2;
+let today = iso(new Date()), date = today, tab = S.profile ? 'today' : 'prof';
+const mealNow = () => { const h = new Date().getHours(); return h < 11 ? 0 : h < 15 ? 1 : h < 17 ? 3 : 2; };
+let draft = [], resList = [], meal = mealNow(), editId = null;
+const asDate = id => new Date(id + 'T12:00');
+const fmtDay = id => asDate(id).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' });
+const fmtKg = v => v.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
 // Mifflin-St-Jeor; Werte in Items sind immer pro 100 g (k=kcal, p/c/f=Eiweiß/Kohlenhydrate/Fett).
 function goals(p) {
@@ -28,7 +53,7 @@ const day = () => S.days[date] || (S.days[date] = { entries: [], burned: 0 });
 
 function render() {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.act === 'tab:' + tab));
-  $('#view').innerHTML = tab === 'today' ? vToday() : tab === 'add' ? vAdd() : vProf();
+  $('#view').innerHTML = tab === 'today' ? vToday() : tab === 'add' ? vAdd() : tab === 'edit' ? vEdit() : tab === 'weight' ? vWeight() : vProf();
   if (tab === 'add') drawDraft();
   scrollTo(0, 0);
 }
@@ -43,28 +68,85 @@ const ring = (v, m, sz, sw, col) => {
 function vToday() {
   const d = S.days[date] || { entries: [], burned: 0 }, g = goals(S.profile), t = totals(d.entries);
   const budget = g.kcal + (+d.burned || 0), left = Math.round(budget - t.k), over = left < 0;
-  const todayIso = iso(new Date());
   const strip = [-3, -2, -1, 0, 1, 2, 3].map(o => {
-    const x = new Date(date); x.setDate(x.getDate() + o);
+    const x = asDate(date); x.setDate(x.getDate() + o);
     const id = iso(x);
-    return `<button class="chip ${o === 0 ? 'sel' : ''} ${id === todayIso ? 'now' : ''}" data-act="day:${id}"><small>${x.toLocaleDateString('de-DE', { weekday: 'short' }).slice(0, 2)}</small><b>${x.getDate()}</b></button>`;
+    return `<button class="chip ${o === 0 ? 'sel' : ''} ${id === today ? 'now' : ''}" data-act="day:${id}"><small>${x.toLocaleDateString('de-DE', { weekday: 'short' }).slice(0, 2)}</small><b>${x.getDate()}</b></button>`;
   }).join('');
   const macro = (l, v, m, col) => `<div class=mac><div class=mr style="color:${col}">${ring(v, m, 64, 7, col)}<span>${Math.round(v)}</span></div><b>${l}</b><small>von ${m} g</small></div>`;
   const meals = MEALS.map((n, mi) => {
     const es = d.entries.filter(e => e.meal === mi);
     return `<section class=card><div class=mh><span class=ic>${MICON[mi]}</span><div><b>${n}</b><small>${es.length ? Math.round(totals(es).k) + ' kcal' : 'Noch leer'}</small></div><button class=plus data-act="addmeal:${mi}" aria-label="${n} hinzufügen">+</button></div>` +
-      es.map(e => `<div class=row><span class=av>${esc(e.name[0] || '?').toUpperCase()}</span><div><span class=nm>${esc(e.name)}</span><small>${Math.round(e.g)} g</small></div><b class=kc>${Math.round(e.k * e.g / 100)}</b><button class=x data-act="del:${e.id}" aria-label="Löschen">×</button></div>`).join('') + '</section>';
+      es.map(e => `<div class=row data-act="edit:${e.id}"><span class=av>${esc(e.name[0] || '?').toUpperCase()}</span><div><span class=nm>${esc(e.name)}</span><small>${Math.round(e.g)} g · antippen zum Ändern</small></div><b class=kc>${Math.round(e.k * e.g / 100)}</b><button class=x data-act="del:${e.id}" aria-label="Löschen">×</button></div>`).join('') + '</section>';
   }).join('');
   return `<div class=strip>${strip}</div>
 <section class=hero><div class=hr style="color:#fff">${ring(t.k, budget, 176, 14, over ? '#ffb4a8' : '#fff')}<div class=hc><b>${Math.abs(left)}</b><small>kcal ${over ? 'drüber' : 'übrig'}</small></div></div>
 <div class=hs><div><b>${Math.round(t.k)}</b><small>Gegessen</small></div><div><b>${g.kcal}</b><small>Ziel</small></div>
 <div><input id=burned type=number min=0 max=5000 inputmode=numeric value="${d.burned || ''}" placeholder="0" aria-label="Aktivität in kcal"><small>Aktivität</small></div></div></section>
 <section class="card macros">${macro('Eiweiß', t.p, g.p, '#4f8cff')}${macro('Kohlenhydrate', t.c, g.c, '#ffb020')}${macro('Fett', t.f, g.f, '#ff6b8a')}</section>
-${meals}`;
+${meals}
+${wCard()}`;
+}
+
+function wCard() {
+  const l = S.weights[S.weights.length - 1];
+  return `<section class=card data-act="tab:weight"><div class=mh><span class=ic>⚖️</span><div><b>Gewicht</b><small>${l ? fmtKg(l.kg) + ' kg am ' + fmtDay(l.d) : 'Noch nichts eingetragen'}</small></div><button class=plus data-act="tab:weight" aria-label="Gewicht eintragen">+</button></div></section>`;
+}
+
+function vWeight() {
+  const w = S.weights, l = w[w.length - 1], diff = w.length > 1 ? l.kg - w[0].kg : 0;
+  return `<h1>Gewicht</h1>
+<section class=card><h3>Eintragen</h3><div class=g2><div><label>Datum</label><input id=wd type=date max="${today}" value="${today}"></div>
+<div><label>Gewicht (kg)</label><input id=wk type=number step=0.1 min=30 max=300 inputmode=decimal placeholder="${esc(S.profile.weight)}"></div></div>
+<button class=btn data-act=saveweight>Gewicht speichern</button><div id=werr class=err></div>
+<small class=note>Der neueste Wert gilt auch für dein Tagesziel.</small></section>
+${l ? `<section class=card><h3>Verlauf</h3><div class=wbig>${fmtKg(l.kg)}<small> kg</small></div>
+<small>${w.length > 1 ? (diff > 0 ? '+' : diff < 0 ? '−' : '±') + fmtKg(Math.abs(diff)) + ' kg seit ' + asDate(w[0].d).toLocaleDateString('de-DE') : 'Ab dem zweiten Eintrag erscheint hier die Kurve.'}</small>
+${w.length > 1 ? wChart(w) + '<div class=tip id=tip>Kurve antippen für einzelne Werte</div>' : ''}
+${[...w].reverse().map(x => `<div class=row><div><span class=nm>${fmtKg(x.kg)} kg</span><small>${asDate(x.d).toLocaleDateString('de-DE')}</small></div><button class=x data-act="delweight:${x.d}" aria-label="Löschen">×</button></div>`).join('')}</section>` : ''}`;
+}
+
+const W = { w: 340, h: 170, l: 34, r: 14, t: 20, b: 24 };
+function wScale(w) {
+  const t = w.map(x => asDate(x.d).getTime()), kg = w.map(x => x.kg);
+  const lo = Math.floor(Math.min(...kg) - 0.5), hi = Math.ceil(Math.max(...kg) + 0.5), t0 = t[0], t1 = t[t.length - 1];
+  return { lo, hi, x: i => W.l + (t[i] - t0) / (t1 - t0) * (W.w - W.l - W.r), y: v => W.t + (hi - v) / (hi - lo) * (W.h - W.t - W.b) };
+}
+function wChart(w) {
+  const s = wScale(w), n = w.length - 1, dm = d => asDate(d).toLocaleDateString('de-DE', { day: 'numeric', month: 'numeric' });
+  const grid = [s.lo, (s.lo + s.hi) / 2, s.hi].map(v => `<line x1="${W.l}" x2="${W.w - W.r}" y1="${s.y(v)}" y2="${s.y(v)}" stroke="currentColor" stroke-opacity=".12"/><text x="${W.l - 6}" y="${s.y(v) + 4}" text-anchor=end>${v.toLocaleString('de-DE')}</text>`).join('');
+  return `<svg class=wc viewBox="0 0 ${W.w} ${W.h}" role=img aria-label="Gewichtsverlauf, Werte in der Liste darunter">${grid}
+<polyline fill=none stroke="var(--g)" stroke-width=2 stroke-linejoin=round stroke-linecap=round points="${w.map((x, i) => s.x(i).toFixed(1) + ',' + s.y(x.kg).toFixed(1)).join(' ')}"/>
+<circle id=wdot cx="${s.x(n)}" cy="${s.y(w[n].kg)}" r=5 fill="var(--g)" stroke="var(--c)" stroke-width=2 />
+<text x="${W.l}" y="${W.h - 6}">${dm(w[0].d)}</text><text x="${W.w - W.r}" y="${W.h - 6}" text-anchor=end>${dm(w[n].d)}</text></svg>`;
+}
+function wTouch(e) {
+  const svg = e.target.closest?.('.wc'); if (!svg) return;
+  const b = svg.getBoundingClientRect(), px = (e.clientX - b.left) / b.width * W.w, s = wScale(S.weights);
+  let i = 0;
+  S.weights.forEach((_, j) => { if (Math.abs(s.x(j) - px) < Math.abs(s.x(i) - px)) i = j; });
+  const x = S.weights[i];
+  $('#wdot').setAttribute('cx', s.x(i)); $('#wdot').setAttribute('cy', s.y(x.kg));
+  $('#tip').textContent = asDate(x.d).toLocaleDateString('de-DE') + ': ' + fmtKg(x.kg) + ' kg';
+}
+function setWeight(d, kg) {
+  S.weights = [...S.weights.filter(w => w.d !== d), { d, kg }].sort((a, b) => a.d < b.d ? -1 : 1);
+  if (S.weights[S.weights.length - 1].d === d) S.profile.weight = kg;
+}
+
+function vEdit() {
+  const e = day().entries.find(x => String(x.id) === editId), n1 = v => Math.round(v * 10) / 10;
+  if (!e) { tab = 'today'; return vToday(); }
+  const f = (id, l, v) => `<div><label>${l}</label><input id=${id} type=number min=0 step=any inputmode=decimal value="${n1(v)}"></div>`;
+  return `<h1>Eintrag ändern</h1><section class=card><label>Name</label><input id=en value="${esc(e.name)}">
+<div class=g2>${f('eg', 'Menge (g)', e.g)}<div><label>Mahlzeit</label><select id=em>${MEALS.map((n, i) => `<option value=${i} ${i === e.meal ? 'selected' : ''}>${n}</option>`).join('')}</select></div></div>
+<h3 style="margin-top:20px">Nährwerte pro 100 g</h3>
+<div class=g2>${f('ek', 'kcal', e.k)}${f('ep', 'Eiweiß g', e.p)}${f('ec', 'Kohlenh. g', e.c)}${f('ef', 'Fett g', e.f)}</div>
+<button class=btn data-act=saveedit>Änderung speichern</button><button class="btn ghost" data-act="tab:today">Abbrechen</button><div id=eerr class=err></div></section>`;
 }
 
 function vAdd() {
-  return `<h1>Essen hinzufügen</h1>
+  return `<h1>Essen hinzufügen</h1>${date === today ? '' : `<p class=lead>Eintrag für ${fmtDay(date)}</p>`}
 <div class=chips>${MEALS.map((n, i) => `<button class="pill ${i === meal ? 'sel' : ''}" data-act="meal:${i}">${MICON[i]} ${n}</button>`).join('')}</div>
 <label class=photo><span class=pi>📷</span><b>Mahlzeit fotografieren</b><small>KI erkennt Zutaten und schätzt Kalorien</small><input id=cam type=file accept="image/*" capture=environment hidden></label>
 <label class="btn ghost">🖼 Foto aus Galerie wählen<input id=cam2 type=file accept="image/*" hidden></label>
@@ -130,31 +212,61 @@ async function analyze(file) {
       ? { 'content-type': 'application/json', 'x-api-key': S.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }
       : { 'content-type': 'application/json', authorization: 'Bearer ' + S.key },
     body: JSON.stringify(claude
-      ? { model: 'claude-sonnet-5-5', max_tokens: 1500, messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }, { type: 'text', text: PROMPT }] }] }
+      ? { model: 'claude-sonnet-5-5', max_tokens: 8000, output_config: { effort: 'low' }, messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }, { type: 'text', text: PROMPT }] }] }
       : { model: 'gpt-6.1-terra', reasoning_effort: 'low', max_completion_tokens: 4000, messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + data } }, { type: 'text', text: PROMPT }] }] })
   });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error?.message || 'HTTP ' + r.status);
   const j = await r.json();
+  // Nachdenken zählt zur Antwortlänge: Abgebrochene Antworten klar benennen statt halbes JSON zu lesen.
+  const stop = claude ? j.stop_reason : j.choices[0].finish_reason;
+  if (stop === 'max_tokens' || stop === 'length') throw new Error('Antwort war zu lang und wurde abgebrochen. Bitte noch einmal versuchen.');
+  if (stop === 'refusal') throw new Error('Der Anbieter hat dieses Foto abgelehnt.');
   const txt = claude ? j.content.map(c => c.text || '').join('') : j.choices[0].message.content || '';
   const m = txt.match(/\[[\s\S]*\]/);
   if (!m) throw new Error('Antwort nicht lesbar');
-  return JSON.parse(m[0]).filter(i => i.g > 0).map(i => ({ name: String(i.name), g: +i.g, k: i.kcal / i.g * 100, p: i.p / i.g * 100, c: i.c / i.g * 100, f: i.f / i.g * 100 }));
+  return JSON.parse(m[0]).filter(i => i.g > 0).map(i => {
+    const x = 100 / i.g, p = num(i.p) * x, c = num(i.c) * x, f = num(i.f) * x;
+    return { name: String(i.name || 'Unbekannt'), g: +i.g, k: i.kcal == null ? 4 * p + 4 * c + 9 * f : num(i.kcal) * x, p, c, f };
+  });
 }
 
-let qt;
+let qt, qa;
+// Treffer, bei denen alle Suchwörter vorkommen; Wortanfänge zuerst.
+function local(list, q, max) {
+  const ws = q.toLowerCase().split(/\s+/);
+  const rank = n => ws.reduce((a, w) => a + (n.startsWith(w) ? 0 : n.includes(' ' + w) ? 1 : 2), 0);
+  return list.map(f => [f, f.name.toLowerCase()]).filter(([, n]) => ws.every(w => n.includes(w)))
+    .sort((a, b) => rank(a[1]) - rank(b[1])).slice(0, max).map(x => x[0]);
+}
+async function online(q, signal) {
+  const url = 'https://search.openfoodfacts.org/search?langs=de&page_size=25&fields=product_name,brands,nutriments&q=' + encodeURIComponent(q);
+  const r = await fetch(url, { signal });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return ((await r.json()).hits || []).map(h => {
+    const n = h.nutriments || {}, k = n['energy-kcal_100g'] ?? (n['energy-kj_100g'] == null ? null : n['energy-kj_100g'] / 4.184);
+    const brand = String((Array.isArray(h.brands) ? h.brands[0] : (h.brands || '').split(',')[0]) || '').replace(/^\w\w:/, '');
+    return { ok: h.product_name && k != null && k >= 0 && k <= 900, name: h.product_name + (brand ? ' (' + brand + ')' : ''), g: 100, k: num(k), p: num(n.proteins_100g), c: num(n.carbohydrates_100g), f: num(n.fat_100g) };
+  }).filter(h => h.ok).map(({ ok, ...h }) => h);
+}
 async function search(q) {
-  const low = q.toLowerCase();
-  resList = S.favs.filter(f => f.name.toLowerCase().includes(low)).slice(0, 5);
-  drawRes(q.length > 2 ? 'Suche läuft …' : '');
-  if (q.length < 3) return;
-  try {
-    const r = await fetch('https://world.openfoodfacts.org/cgi/search.pl?search_simple=1&action=process&json=1&page_size=15&fields=product_name,brands,nutriments&search_terms=' + encodeURIComponent(q));
-    const off = (await r.json()).products.filter(p => p.product_name && p.nutriments?.['energy-kcal_100g'] != null).map(p => ({
-      name: p.product_name + (p.brands ? ' (' + p.brands.split(',')[0] + ')' : ''), g: 100,
-      k: +p.nutriments['energy-kcal_100g'], p: +p.nutriments.proteins_100g || 0, c: +p.nutriments.carbohydrates_100g || 0, f: +p.nutriments.fat_100g || 0
-    }));
-    if ($('#q')?.value === q) { resList = resList.concat(off); drawRes(); }
-  } catch { drawRes('Online-Suche nicht erreichbar, nur Verlauf.'); }
+  qa?.abort();
+  const own = q ? local(S.favs, q, 5) : [], seen = new Set(own.map(f => f.name));
+  resList = own.concat(q ? local(FOODS, q, 8).filter(f => !seen.has(f.name)) : []);
+  // Sonderzeichen haben in der Online-Suche eine eigene Bedeutung.
+  const oq = q.replace(/[^\p{L}\p{N}%.,]+/gu, ' ').trim();
+  if (oq.length < 3) return drawRes();
+  drawRes('Suche weitere Produkte …');
+  const ctl = qa = new AbortController(), t = setTimeout(() => ctl.abort(), 8000);
+  const load = async () => { const h = await online(oq, ctl.signal); return h.length || !oq.includes(' ') ? h : online(oq.split(' ')[0], ctl.signal); };
+  let off, fail = false;
+  try { off = await load().catch(async e => { if (ctl.signal.aborted) throw e; await new Promise(r => setTimeout(r, 700)); return load(); }); }
+  catch { fail = true; }
+  clearTimeout(t);
+  if (ctl !== qa || $('#q')?.value.trim() !== q) return; // inzwischen wurde weitergetippt
+  if (fail) return drawRes('Online-Suche gerade nicht erreichbar. ' + (resList.length ? 'Oben stehen gespeicherte Lebensmittel.' : 'Du kannst unten ein eigenes Lebensmittel anlegen.'));
+  resList.forEach(f => seen.add(f.name));
+  resList = resList.concat(off.filter(f => !seen.has(f.name) && seen.add(f.name)).slice(0, 15));
+  drawRes(resList.length ? '' : 'Nichts gefunden. Du kannst unten ein eigenes Lebensmittel anlegen.');
 }
 function drawRes(note) {
   const el = $('#res'); if (!el) return;
@@ -165,7 +277,10 @@ function profile() {
   const v = id => +$('#' + id).value;
   const p = { sex: $('#sex').value, age: v('age'), height: v('height'), weight: v('weight'), act: v('act'), goal: $('#goal').value };
   if (!(p.age >= 14 && p.age <= 100 && p.height >= 120 && p.height <= 230 && p.weight >= 30 && p.weight <= 300)) return $('#perr').textContent = 'Bitte gültige Werte eingeben (Alter 14–100, Größe 120–230 cm, Gewicht 30–300 kg).';
-  S.profile = p; save(); tab = 'today'; render();
+  const old = S.profile?.weight;
+  S.profile = { ...S.profile, ...p };
+  if (p.weight !== old) setWeight(today, p.weight);
+  save(); tab = 'today'; render();
 }
 
 const acts = {
@@ -174,6 +289,28 @@ const acts = {
   meal: n => { meal = +n; document.querySelectorAll(".chips .pill").forEach((b, i) => b.classList.toggle("sel", i === meal)); drawDraft(); },
   tab: a => { tab = S.profile || a === 'prof' ? a : 'prof'; render(); },
   del: id => { const d = day(); d.entries = d.entries.filter(e => e.id != id); save(); render(); },
+  edit: id => { editId = id; tab = 'edit'; render(); },
+  saveedit: () => {
+    const e = day().entries.find(x => String(x.id) === editId), v = id => $('#' + id).value === '' ? NaN : +$('#' + id).value;
+    const x = { name: $('#en').value.trim(), g: v('eg'), k: v('ek'), p: v('ep'), c: v('ec'), f: v('ef') };
+    if (!e || !x.name || !(x.g > 0) || [x.k, x.p, x.c, x.f].some(n => !(n >= 0))) return $('#eerr').textContent = 'Bitte Name, Menge und Nährwerte ausfüllen.';
+    // Unveränderte Felder behalten ihren genauen Wert statt des angezeigten gerundeten.
+    for (const n of ['g', 'k', 'p', 'c', 'f']) if (x[n] === Math.round(e[n] * 10) / 10) x[n] = e[n];
+    Object.assign(e, x, { meal: +$('#em').value });
+    S.favs = S.favs.map(f => f.name === e.name ? { ...f, g: e.g, k: e.k, p: e.p, c: e.c, f: e.f } : f);
+    save(); tab = 'today'; render();
+  },
+  saveweight: () => {
+    const d = $('#wd').value, kg = +$('#wk').value;
+    if (!d || d > today || !(kg >= 30 && kg <= 300)) return $('#werr').textContent = 'Bitte Datum (nicht in der Zukunft) und Gewicht zwischen 30 und 300 kg eingeben.';
+    setWeight(d, Math.round(kg * 10) / 10); save(); render();
+  },
+  delweight: d => {
+    if (!confirm('Diesen Gewichtswert löschen?')) return;
+    S.weights = S.weights.filter(w => w.d !== d);
+    if (S.weights.length) S.profile.weight = S.weights[S.weights.length - 1].kg;
+    save(); render();
+  },
   rm: n => { draft.splice(+n, 1); drawDraft(); },
   pick: n => { draft.push({ ...resList[+n] }); drawDraft(); },
   own: () => {
@@ -226,10 +363,30 @@ document.addEventListener('change', async e => {
     try {
       const j = JSON.parse(await t.files[0].text());
       if (!j.days || !Array.isArray(j.favs)) throw 0;
-      if (confirm('Alle aktuellen Daten durch das Backup ersetzen?')) { S = j; save(); tab = S.profile ? 'today' : 'prof'; render(); }
+      if (confirm('Alle aktuellen Daten durch das Backup ersetzen?')) { S = clean({ ...j, key: j.key || S.key }); save(); tab = S.profile ? 'today' : 'prof'; render(); }
     } catch { alert('Ungültige Backup-Datei.'); }
   }
 });
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+document.addEventListener('pointerdown', wTouch);
+document.addEventListener('pointermove', wTouch);
+
+// Nach Mitternacht auf den neuen Tag wechseln, auch wenn die App offen oder im Hintergrund war.
+function rollover() {
+  const now = iso(new Date());
+  if (now === today || document.activeElement?.id === 'burned') return;
+  if (date === today && !draft.length && tab !== 'edit') date = now; // angefangene Eingaben bleiben beim bisherigen Tag
+  today = now;
+  if (tab === 'today') render();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  rollover();
+  if (tab === 'today' && !draft.length) meal = mealNow();
+});
+setInterval(rollover, 30000);
+
 render();
+window.appBereit = true;
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+navigator.storage?.persist?.().catch(() => {}); // bittet den Browser, die Daten nicht von selbst zu löschen
