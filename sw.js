@@ -1,7 +1,7 @@
 // Seite: Netz zuerst, damit Updates sofort ankommen; nach 3 s ohne Antwort kommt die gespeicherte Fassung.
 // Dateien mit ?v=: gespeicherte Fassung zuerst. Bei jeder Änderung an app.js oder foods.js die Nummer hier und in index.html erhöhen.
-const C = 'kal-shell-v3';
-const FILES = ['./', 'index.html', 'app.js?v=3', 'foods.js?v=3', 'manifest.json', 'icon-192.png'];
+const C = 'kal-shell-v4';
+const FILES = ['./', 'index.html', 'app.js?v=4', 'foods.js?v=4', 'manifest.json', 'icon-192.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(C).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });

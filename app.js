@@ -167,7 +167,7 @@ function vEdit() {
 function vAdd() {
   return `<h1>Essen hinzufügen</h1>${date === today ? '' : `<p class=lead>Eintrag für ${fmtDay(date)}</p>`}
 <div class=chips>${MEALS.map((n, i) => `<button class="pill ${i === meal ? 'sel' : ''}" data-act="meal:${i}">${MICON[i]} ${n}</button>`).join('')}</div>
-<label class=photo><span class=pi>📷</span><b>Mahlzeit fotografieren</b><small>KI erkennt Zutaten und schätzt Kalorien</small><input id=cam type=file accept="image/*" capture=environment hidden></label>
+<button class=photo data-act=cam><span class=pi>📷</span><b>Mahlzeit fotografieren</b><small>KI erkennt Zutaten und schätzt Kalorien</small></button><input id=cam type=file accept="image/*" capture=environment hidden>
 <label class="btn ghost">🖼 Foto aus Galerie wählen<input id=cam2 type=file accept="image/*" hidden></label>
 <div id=msg class=msg></div>
 <section class=card><div class=search><span>🔍</span><input id=q placeholder="Lebensmittel suchen" autocomplete=off></div>
@@ -207,47 +207,138 @@ ${g ? `<section class=hero><small style="opacity:.8">Dein Ziel heute</small><div
 <section class=card><h3>Foto-Erkennung (Claude oder OpenAI)</h3>
 <input id=key type=password autocomplete=off placeholder="API-Schlüssel (sk-ant-… oder sk-…)" value="${esc(S.key)}">
 <small class=note>Bleibt nur auf diesem Handy und geht nur an den Anbieter (Anthropic oder OpenAI).</small>
-<button class=btn data-act=savekey>Schlüssel speichern</button></section>
+<button class=btn data-act=savekey>Schlüssel speichern und testen</button><div id=kmsg class=msg></div>
+<small class=note>Jedes Gerät und jeder Browser braucht den Schlüssel einmal.</small></section>
 <section class=card><h3>Backup</h3><button class=btn data-act=export>Daten exportieren</button>
 <label class="btn ghost">Daten importieren<input id=imp type=file accept=".json" hidden></label></section>`;
 }
 
-// Foto auf max. 1024 px verkleinern, spart Tokens und Upload-Zeit.
-async function shrink(file) {
-  const bmp = await createImageBitmap(file), r = Math.min(1, 1024 / Math.max(bmp.width, bmp.height));
-  const c = document.createElement('canvas');
-  c.width = Math.round(bmp.width * r); c.height = Math.round(bmp.height * r);
-  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+// Bild (Datei oder Kamerabild) auf max. 1024 px verkleinern, spart Tokens und Upload-Zeit.
+function toJpeg(src, w, h) {
+  const r = Math.min(1, 1024 / Math.max(w, h)), c = document.createElement('canvas');
+  c.width = Math.round(w * r); c.height = Math.round(h * r);
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.8).split(',')[1];
+}
+async function shrink(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file); }
+  catch { throw new Error('Dieses Bildformat kann der Browser nicht lesen. Bitte ein JPG-Foto nehmen.'); }
+  return toJpeg(bmp, bmp.width, bmp.height);
+}
+
+// Eigene Kameraansicht: Android-Browser beachten den Wunsch nach der Rückkamera im Datei-Dialog oft nicht.
+let cam = null;
+const isFront = t => t.getSettings().facingMode === 'user' || /front|user|selfie|vorder/i.test(t.label);
+const openCam = v => navigator.mediaDevices.getUserMedia({ audio: false, video: { width: { ideal: 1920 }, height: { ideal: 1440 }, ...v } });
+const cams = async () => (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+function closeCam() {
+  cam?.stream?.getTracks().forEach(t => t.stop());
+  cam?.el?.remove(); cam = null;
+}
+async function useCam(me, stream) {
+  if (cam !== me) return stream.getTracks().forEach(t => t.stop()); // inzwischen abgebrochen
+  me.stream = stream;
+  const v = me.el.querySelector('video');
+  const shot = me.el.querySelector('.shot');
+  shot.disabled = !v.videoWidth;
+  v.onloadeddata = () => { shot.disabled = false; };
+  v.srcObject = stream; await v.play().catch(() => {});
+}
+async function startCam() {
+  if (cam) return;
+  const el = document.createElement('div'), me = cam = { el, stream: null };
+  el.className = 'cam';
+  el.innerHTML = '<video playsinline muted autoplay></video><div class=cb><button data-act=camoff>Abbrechen</button><button class=shot data-act=shot disabled aria-label="Foto aufnehmen"></button><button data-act=camswap>Kamera wechseln</button></div>';
+  document.body.append(el);
+  try {
+    let st = await openCam({ facingMode: { ideal: 'environment' } });
+    if (isFront(st.getVideoTracks()[0])) {
+      const back = (await cams()).find(d => /back|rear|environment|rück/i.test(d.label));
+      if (back) { st.getTracks().forEach(t => t.stop()); st = await openCam({ deviceId: { exact: back.deviceId } }); }
+    }
+    await useCam(me, st);
+  } catch (e) {
+    if (cam !== me) return;
+    closeCam();
+    photoMsg(e.name === 'NotAllowedError' ? 'Der Browser darf die Kamera nicht benutzen. Erlaube sie in den Einstellungen dieser Seite.' : 'Die Kamera ließ sich hier nicht öffnen.',
+      '<label class="btn ghost" for=cam>Kamera-App des Handys nutzen</label>');
+  }
+}
+async function swapCam() {
+  const me = cam; if (!me?.stream) return;
+  const now = me.stream.getVideoTracks()[0].getSettings().deviceId, list = await cams();
+  if (list.length < 2 || cam !== me) return;
+  const next = list[(list.findIndex(d => d.deviceId === now) + 1) % list.length];
+  me.stream.getTracks().forEach(t => t.stop());
+  try { await useCam(me, await openCam({ deviceId: { exact: next.deviceId } })); }
+  catch { closeCam(); photoMsg('Die Kamera ließ sich nicht wechseln. Bitte noch einmal öffnen.'); }
+}
+
+const photoMsg = (t, extra = '') => { const m = $('#msg'); if (m) m.innerHTML = `<div class=err>${esc(t)}</div>${extra}`; };
+const needKey = () => S.key ? false : (photoMsg('Auf diesem Gerät ist noch kein API-Schlüssel eingetragen.', '<button class="btn ghost" data-act="tab:prof">Schlüssel im Profil eintragen</button>'), true);
+let lastPhoto = null;
+async function photo(getData) {
+  if (needKey()) return;
+  $('#msg').innerHTML = '<span class=spin></span> Foto wird analysiert …';
+  try {
+    lastPhoto = await getData();
+    const items = await analyze(lastPhoto);
+    lastPhoto = null;
+    draft.push(...items);
+    if (tab !== 'add') return; // Ergebnis wartet beim nächsten Öffnen unter „Deine Auswahl“
+    drawDraft();
+    $('#msg').textContent = items.length ? 'Fertig. Prüfe die Mengen unten und passe sie an (Schätzung!).' : 'Kein Essen erkannt.';
+  } catch (err) { photoMsg(err.message, lastPhoto ? '<button class="btn ghost" data-act=again>Mit demselben Foto noch einmal versuchen</button>' : ''); }
 }
 
 const PROMPT = 'Analysiere das Foto dieser Mahlzeit. Antworte NUR mit einem JSON-Array, ein Objekt pro erkennbarem Bestandteil: ' +
   '{"name":"deutscher Name","g":geschätzte Gramm,"kcal":Gesamt-kcal für diese Menge,"p":Eiweiß g,"c":Kohlenhydrate g,"f":Fett g} (alle Nährwerte als Gesamtwerte der geschätzten Menge). ' +
   'Schätze realistische Portionsgrößen, fasse winzige Zutaten zusammen. Keine Erklärung. Ist kein Essen zu sehen: [].';
 
-async function analyze(file) {
-  const data = await shrink(file);
-  // Schlüssel-Präfix entscheidet den Anbieter: sk-ant-… = Claude, sonst OpenAI.
-  const claude = S.key.startsWith('sk-ant-');
-  const r = await fetch(claude ? 'https://api.anthropic.com/v1/messages' : 'https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: claude
-      ? { 'content-type': 'application/json', 'x-api-key': S.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }
-      : { 'content-type': 'application/json', authorization: 'Bearer ' + S.key },
-    body: JSON.stringify(claude
-      ? { model: 'claude-sonnet-5-5', max_tokens: 8000, output_config: { effort: 'low' }, messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }, { type: 'text', text: PROMPT }] }] }
-      : { model: 'gpt-6.1-terra', reasoning_effort: 'low', max_completion_tokens: 4000, messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + data } }, { type: 'text', text: PROMPT }] }] })
-  });
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error?.message || 'HTTP ' + r.status);
-  const j = await r.json();
+// Fehler des Anbieters in verständliche Hinweise übersetzen.
+function apiError(status, e) {
+  const t = `${e.code || ''} ${e.type || ''} ${e.message || ''}`;
+  if (status === 401) return 'Der API-Schlüssel ist ungültig. Bitte im Profil neu eintragen.';
+  if (/quota|billing|credit|balance/i.test(t)) return 'Beim Anbieter ist kein Guthaben vorhanden oder dein Limit ist erreicht. Bitte dort Guthaben und Limit prüfen.';
+  if (status === 403 || status === 404) return 'Der Schlüssel darf das Foto-Modell nicht nutzen. Bitte beim Anbieter die Rechte des Schlüssels prüfen. (' + (e.message || status) + ')';
+  if (status === 429) return 'Zu viele Anfragen. Bitte in einer Minute noch einmal versuchen.';
+  if (status >= 500) return 'Der Anbieter ist gerade überlastet. Bitte gleich noch einmal versuchen.';
+  return 'Der Anbieter meldet: ' + (e.message || 'Fehler ' + status);
+}
+// Eine Anfrage an die KI, mit oder ohne Foto. Schlüssel-Präfix entscheidet den Anbieter: sk-ant-… = Claude, sonst OpenAI.
+async function ask(text, data) {
+  const claude = S.key.startsWith('sk-ant-'), ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 90000);
+  const img = !data ? [] : [claude ? { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } } : { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + data } }];
+  const messages = [{ role: 'user', content: [...img, { type: 'text', text }] }];
+  let r, j;
+  try {
+    r = await fetch(claude ? 'https://api.anthropic.com/v1/messages' : 'https://api.openai.com/v1/chat/completions', {
+      method: 'POST', signal: ctl.signal,
+      headers: claude
+        ? { 'content-type': 'application/json', 'x-api-key': S.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }
+        : { 'content-type': 'application/json', authorization: 'Bearer ' + S.key },
+      body: JSON.stringify(claude
+        ? { model: 'claude-sonnet-5-5', max_tokens: 8000, output_config: { effort: 'low' }, messages }
+        : { model: 'gpt-6.1-terra', reasoning_effort: 'low', max_completion_tokens: 4000, messages })
+    });
+    j = await r.json().catch(() => ({}));
+  } catch { throw new Error(ctl.signal.aborted ? 'Der Anbieter hat nicht geantwortet. Bitte noch einmal versuchen.' : 'Keine Verbindung zum Anbieter. Bitte Internet prüfen, auch Werbeblocker können stören.'); }
+  finally { clearTimeout(timer); }
+  if (!r.ok) throw new Error(apiError(r.status, j.error || {}));
   // Nachdenken zählt zur Antwortlänge: Abgebrochene Antworten klar benennen statt halbes JSON zu lesen.
-  const stop = claude ? j.stop_reason : j.choices[0].finish_reason;
+  const stop = claude ? j.stop_reason : j.choices?.[0]?.finish_reason;
   if (stop === 'max_tokens' || stop === 'length') throw new Error('Antwort war zu lang und wurde abgebrochen. Bitte noch einmal versuchen.');
-  if (stop === 'refusal') throw new Error('Der Anbieter hat dieses Foto abgelehnt.');
-  const txt = claude ? j.content.map(c => c.text || '').join('') : j.choices[0].message.content || '';
+  if (stop === 'refusal' || stop === 'content_filter') throw new Error('Der Anbieter hat dieses Foto abgelehnt.');
+  return claude ? (j.content || []).map(c => c.text || '').join('') : j.choices?.[0]?.message?.content || '';
+}
+async function analyze(data) {
+  const txt = await ask(PROMPT, data);
   const m = txt.match(/\[[\s\S]*\]/);
   if (!m) throw new Error('Antwort nicht lesbar');
-  return JSON.parse(m[0]).filter(i => i.g > 0).map(i => {
+  let list;
+  try { list = JSON.parse(m[0]); } catch { throw new Error('Antwort nicht lesbar. Bitte noch einmal versuchen.'); }
+  return list.filter(i => i.g > 0).map(i => {
     const x = 100 / i.g, p = num(i.p) * x, c = num(i.c) * x, f = num(i.f) * x;
     return { name: String(i.name || 'Unbekannt'), g: +i.g, k: i.kcal == null ? 4 * p + 4 * c + 9 * f : num(i.kcal) * x, p, c, f };
   });
@@ -357,7 +448,24 @@ const acts = {
     S.plan = { stand: PLAN.stand, an: $('#pan').value === '1', kcal: Math.round(kcal), p: Math.round(p) };
     save(); tab = 'today'; render();
   },
-  savekey: () => { S.key = $('#key').value.trim(); save(); alert('Gespeichert.'); },
+  savekey: async () => {
+    const k = $('#key').value.replace(/\s/g, ''), out = t => { const m = $('#kmsg'); if (m) m.innerHTML = t; };
+    if (k && !/^sk-[\x21-\x7e]+$/.test(k)) return out('<div class=err>Das sieht nicht nach einem API-Schlüssel aus. Er beginnt mit „sk-“.</div>');
+    S.key = k; save();
+    if (!k) return out('Schlüssel entfernt.');
+    out('<span class=spin></span> Gespeichert, Schlüssel wird getestet …');
+    try { await ask('Antworte nur mit: OK'); out('✅ Gespeichert. Der Schlüssel funktioniert auf diesem Gerät.'); }
+    catch (e) { out('<div class=err>Gespeichert, aber der Test hat nicht geklappt: ' + esc(e.message) + '</div>'); }
+  },
+  cam: () => { if (needKey()) return; if (navigator.mediaDevices?.getUserMedia) startCam(); else $('#cam').click(); },
+  camoff: closeCam,
+  camswap: swapCam,
+  shot: () => {
+    const v = cam?.el.querySelector('video'); if (!v?.videoWidth) return; // Bild ist noch nicht da
+    const data = toJpeg(v, v.videoWidth, v.videoHeight);
+    closeCam(); photo(() => data);
+  },
+  again: () => { const d = lastPhoto; if (d) photo(() => d); },
   export: () => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: 'application/json' }));
@@ -379,15 +487,8 @@ document.addEventListener('change', async e => {
   else if (t.dataset.g != null) { draft[+t.dataset.g].g = Math.max(1, +t.value || 1); drawDraft(); }
   else if (t.id === 'burned') render();
   else if (t.id.startsWith("cam") && t.files[0]) {
-    const msg = $('#msg');
-    if (!S.key) return msg.innerHTML = '<span class=err>Bitte zuerst im Profil den API-Schlüssel eintragen.</span>';
-    msg.innerHTML = '<span class=spin></span> Foto wird analysiert …';
-    try {
-      const items = await analyze(t.files[0]);
-      draft.push(...items); drawDraft();
-      msg.textContent = items.length ? 'Fertig. Prüfe die Mengen unten und passe sie an (Schätzung!).' : 'Kein Essen erkannt.';
-    } catch (err) { msg.innerHTML = '<span class=err>Fehler: ' + esc(err.message) + '</span>'; }
-    t.value = '';
+    const f = t.files[0];
+    photo(() => shrink(f)).finally(() => { t.value = ''; });
   } else if (t.id === 'imp' && t.files[0]) {
     try {
       const j = JSON.parse(await t.files[0].text());
@@ -409,7 +510,8 @@ function rollover() {
   if (tab === 'today') render();
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) return;
+  // Kamera nie im Hintergrund laufen lassen. Solange noch die Freigabe-Frage offen ist, nicht abbrechen.
+  if (document.hidden) { if (cam?.stream) closeCam(); return; }
   rollover();
   if (tab === 'today' && !draft.length) meal = mealNow();
 });
